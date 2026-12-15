@@ -63,6 +63,8 @@ protected:
     config.Kafka.Broker = cluster.bootstraps();
     config.Kafka.Topic = topic;
     config.KafkaConfigFile = "";
+    // the mock answers every offsetsForTimes with -1 (see MockClusterSmoke)
+    config.Kafka.TimestampLookup = false;
   }
 
   /// \brief run a finite-window consumer to completion
@@ -166,6 +168,46 @@ TEST_F(ConsumerMockClusterTest, EmptyWindowAfterData) {
   EXPECT_EQ(messages, 0);
   EXPECT_EQ(readouts, 0);
   EXPECT_LT(seconds, 30.0);
+}
+
+/// With timestamp lookup, an offset of -1 means "no message at or after the
+/// start", so consumption starts at the high watermark and the retained data
+/// is never read; the mock's blanket -1 makes even a covering window empty
+TEST_F(ConsumerMockClusterTest, NoMessageAfterStartBeginsAtHighWatermark) {
+  config.Kafka.TimestampLookup = true;
+  const auto [messages, readouts, seconds] = run_window(stream.t0_ms - 1'000, stream.end_ms() + 1'000);
+  EXPECT_EQ(messages, 0);
+  EXPECT_EQ(readouts, 0);
+  EXPECT_LT(seconds, 30.0);
+}
+
+/// Malformed payloads are counted as bad and never read out of bounds
+TEST_F(ConsumerMockClusterTest, MalformedMessagesCountedBad) {
+  const auto t = stream.t0_ms + stream.dt_ms / 2;
+  const std::vector<uint8_t> garbage{0x01, 0x02, 0x03};
+  // a valid ar51 flatbuffer whose ESS packet is shorter than its header
+  const auto short_packet = fylgje::test::make_ar51_message("bifrost", 1, {0x00, 0x00, 0x45, 0x53});
+  produce_stream(cluster.bootstraps(), topic, {{0, t, garbage}, {0, t, short_packet}});
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+
+  const auto sink = std::make_shared<CountingSink>();
+  ESSConsumer<CountingSink> consumer{sink, config,
+                                     kafka::time::milliseconds{stream.t0_ms - 1'000},
+                                     kafka::time::milliseconds{stream.end_ms() + 1'000}};
+  consumer.setMaximumIdle(std::chrono::milliseconds{5'000});
+  consumer.run();
+  EXPECT_FALSE(consumer.failed());
+  EXPECT_EQ(consumer.message_count(), stream.n_messages + 1); // the garbage is not ar51
+  EXPECT_EQ(consumer.bad_messages(), 2);
+  EXPECT_EQ(consumer.event_count(), static_cast<int64_t>(stream.n_messages) * stream.readouts_per_message);
+}
+
+/// An unknown topic must fail at setup, not poll an empty assignment
+TEST_F(ConsumerMockClusterTest, UnknownTopicThrows) {
+  config.Kafka.Topic = "no-such-topic";
+  const auto sink = std::make_shared<CountingSink>();
+  EXPECT_THROW((ESSConsumer<CountingSink>{sink, config, kafka::time::milliseconds{stream.t0_ms}}),
+               std::runtime_error);
 }
 
 /// A window end in the future keeps the consumer alive until wall-clock

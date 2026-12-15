@@ -26,10 +26,11 @@ namespace {
   std::atomic<bool> cli_interrupted{false};
 }
 
-/// \brief SIGINT: request a graceful stop; a second Ctrl-C terminates immediately
-extern "C" void fylgje_cli_on_sigint(int) {
+/// \brief SIGINT/SIGTERM: request a graceful stop (save and close the file);
+///        a second signal of the same kind terminates immediately
+extern "C" void fylgje_cli_on_signal(int sig) {
   cli_interrupted.store(true);
-  std::signal(SIGINT, SIG_DFL);
+  std::signal(sig, SIG_DFL);
 }
 
 int fylgjeAppCli(
@@ -48,8 +49,8 @@ int fylgjeAppCli(
   using namespace bifrost::data;
   const auto tubes = configuration.Instrument.units_per_group;
   const auto pixelation = configuration.Instrument.pixels_per_unit;
-  constexpr int arcs{5};
-  constexpr int triplets{9};
+  using bifrost::arcs;
+  using bifrost::triplets;
 
   std::shared_ptr<EventManager> data;
   if (store_histograms) {
@@ -71,8 +72,9 @@ int fylgjeAppCli(
     worker = std::make_unique<ESSConsumer<EventManager>>(data, configuration, from);
   }
 
-  // open (and structure) the output file up front: any path problem surfaces
-  // now instead of after the consumption has finished
+  // open (and structure) the output file once Kafka is positioned, so a
+  // failed connection leaves no half-made file behind, but before consuming:
+  // a path problem surfaces now instead of after the consumption has finished
   const bool periodic = write_every.count() > 0 || write_buffer > 0;
   data->open_file(output_file.value_or("fylgje.h5"), std::nullopt, periodic);
   std::optional<bifrost::data::AsyncWriter> writer;
@@ -118,8 +120,7 @@ int fylgjeAppCli(
 
   // live progress feedback on stderr (stdout stays machine-readable): a
   // single '\r'-rewritten line on a terminal, an occasional plain line when
-  // redirected. progress_line_open outlives run(): the consumer holds
-  // references to it through the registered callbacks.
+  // redirected.
   const auto duration_string = [](const std::chrono::steady_clock::duration d) -> std::string {
     const auto ms = std::chrono::duration_cast<kafka::time::milliseconds>(d);
     if (ms.count() == 0 && d > std::chrono::steady_clock::duration::zero()) {
@@ -127,8 +128,10 @@ int fylgjeAppCli(
     }
     return kafka::time::milliseconds_to_duration_string(ms);
   };
+  // declared at function scope, not inside if (verbose): the callbacks below
+  // capture it by reference and run() calls them after that block has closed
+  bool progress_line_open{false};
   if (verbose) {
-    bool progress_line_open{false};
     const bool tty = isatty(fileno(stderr)) != 0;
     auto progress = [&worker, &writer, &progress_line_open, duration_string, tty,
                      run_start = std::chrono::steady_clock::now(),
@@ -164,10 +167,17 @@ int fylgjeAppCli(
 
   cli_interrupted.store(false);
   worker->setStopFlag(&cli_interrupted);
-  const auto previous_handler = std::signal(SIGINT, fylgje_cli_on_sigint);
+  // SIGTERM too: timeout, kill and systemd would otherwise skip the save and
+  // leave an SWMR file unclosed
+  const auto previous_int = std::signal(SIGINT, fylgje_cli_on_signal);
+  const auto previous_term = std::signal(SIGTERM, fylgje_cli_on_signal);
   worker->run();
-  std::signal(SIGINT, previous_handler == SIG_ERR ? SIG_DFL : previous_handler);
-  if (cli_interrupted.load()) {
+  std::signal(SIGINT, previous_int == SIG_ERR ? SIG_DFL : previous_int);
+  std::signal(SIGTERM, previous_term == SIG_ERR ? SIG_DFL : previous_term);
+  // a failed write also raises the flag, to stop consumption promptly
+  if (writer.has_value() && writer->failed()) {
+    fmt::print("Writing failed; stopped consuming\n");
+  } else if (cli_interrupted.load()) {
     fmt::print("Interrupted; saving collected data\n");
   }
 
@@ -176,7 +186,7 @@ int fylgjeAppCli(
   fmt::print("messages_consumed={}\n", worker->message_count());
   fmt::print("readouts_processed={}\n", worker->event_count());
 
-  int exit_code{0};
+  int exit_code{worker->failed() ? 1 : 0};
   if (writer.has_value()) {
     // say how much output work remains when it will take noticeable time:
     // with large --write-buffer values the drain plus the final tail write

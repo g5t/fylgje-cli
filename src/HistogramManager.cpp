@@ -30,6 +30,11 @@ int bifrost::data::hist_p(int x, int shift, int bins){
 int bifrost::data::hist_t(double x, int bins){
   // time at ESS resets every 1/14 Hz ~= 70 msec.
   // find the modulus and bin that range
+  if (x < 0) {
+    // frame_time's marker for an event before both pulses; static_cast<int>
+    // would otherwise truncate a small negative fraction to bin 0
+    return -1;
+  }
   double period = 1.0 / 14.0;
   auto frac = fmod(x, period) / period;
   auto y = static_cast<int>(frac * bins);
@@ -40,12 +45,13 @@ int bifrost::data::hist_t(double x, int bins){
 int bifrost::data::hist_x(int a, int b, int bins){
   int num = a - b;
   int den = a + b;
+  // -1 (invalid), not false: false is bin 0, which the callers accept
   if (den == 0) {
-    return false;
+    return -1;
   }
   double ratio = static_cast<double>(num) / static_cast<double>(den);
   if (ratio < -1.0 || ratio > 1.0) {
-    return false;
+    return -1;
   }
   // full range is (-1, 1) so shift up by 1, multiply by 512 and convert to an integer
   auto x = static_cast<int>((ratio + 1.0) / 2.0 * (bins - 1));
@@ -127,10 +133,10 @@ bool bifrost::data::HistogramManager::add_2D(int arc, int triplet, int full_a, i
           data->at(this_key).at(ij) += 1;
         } else {
           std::stringstream ss;
-	  ss << "arc=" << arc << ", triplet=" << triplet << ", type=" << y;
-	  ss << " at a=" << full_a << ", b=" << full_b << ", time=" << t;
-	  ss << " given out of bounds index (" << i << ", " << j << ")\n)";
-	  fmt::print(ss.str());
+          ss << "arc=" << arc << ", triplet=" << triplet << ", type=" << y;
+          ss << " at a=" << full_a << ", b=" << full_b << ", time=" << t;
+          ss << " given out of bounds index (" << i << ", " << j << ")\n";
+          fmt::print("{}", ss.str()); // a runtime format string would throw on braces
         }
       }
     }
@@ -234,8 +240,9 @@ void bifrost::data::HistogramManager::create_in(HighFive::Group & group) const {
   std::vector<std::string> data_order{{"arc"}, {"triplets"}, {"type"}};
   histograms_group.createAttribute("data_order", data_order);
 
-  // all datasets are integer valued, and their sizes never change: HDF5's
-  // default contiguous layout lets them be rewritten in place
+  // all datasets are integer valued and mostly zero: one chunk per histogram
+  // with shuffle + deflate turns ~570 MB of contiguous ints into a few MB,
+  // while still letting each histogram be rewritten whole
 
   // bin center values for 1-D and 2-D axes:
   // TODO add units for each axis
@@ -265,7 +272,11 @@ void bifrost::data::HistogramManager::create_in(HighFive::Group & group) const {
           auto dataset_name = type_dataset_name(k);
           auto dsg = dt.createGroup(dataset_name);
           const auto dims = type_dimensions(k); // uint64_t is not size_t everywhere
-          auto ds = dsg.createDataSet<int>("signal", HighFive::DataSpace(dims.begin(), dims.end()));
+          HighFive::DataSetCreateProps dcpl;
+          dcpl.add(HighFive::Chunking(std::vector<hsize_t>(dims.begin(), dims.end())));
+          dcpl.add(HighFive::Shuffle());
+          dcpl.add(HighFive::Deflate(1));
+          auto ds = dsg.createDataSet<int>("signal", HighFive::DataSpace(dims.begin(), dims.end()), dcpl);
           auto the_axes = axes_names(k);
           auto nax = the_axes.size();
           for (auto & ax: the_axes){

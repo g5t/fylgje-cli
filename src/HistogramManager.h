@@ -32,10 +32,12 @@ namespace bifrost::data {
   int hist_p(int x, int shift, int bins);
 
   ///\brief Identify the bin number for time
-  ///\returns the bin number for the time value modulus the ESS pulse period of 1/14 seconds
+  ///\returns the bin number for the time value modulus the ESS pulse period of 1/14 seconds,
+  ///          or -1 for a negative (invalid) time
   int hist_t(double x, int bins);
 
   ///\brief Identify the bin number for the ratio of A-B to A+B
+  ///\returns -1 when A+B is zero or the ratio lies outside [-1, 1]
   int hist_x(int a, int b, int bins);
 
   ///\brief Helper to calculate the bin edge values for a histogram
@@ -209,14 +211,6 @@ namespace bifrost::data {
     [[nodiscard]] Type key_type(const key_t k) const {
       return static_cast<Type>(k / (arcs * triplets));
     }
-    // ///\brief Identify the triplet number that a data key corresponds to
-    // [[nodiscard]] int key_triplet(const key_t k) const {
-    //   return static_cast<int>((k % (arcs * triplets)) / arcs);
-    // }
-    // ///\brief Identify the arc number that a data key corresponds to
-    // [[nodiscard]] int key_arc(const key_t k) const {
-    //   return static_cast<int>(k % arcs);
-    // }
     ///\brief Identify the number of data keys held by the DataManager
     [[nodiscard]] key_t key_count() const {
       return static_cast<key_t>(TYPECOUNT) * arcs * triplets;

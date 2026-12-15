@@ -14,7 +14,7 @@
 #include "KafkaTime.h"
 
 namespace ess::network {
-  enum Status {Continue, Update, Halt};
+  enum Status {Continue, Update, Halt, Failed};
   enum Start {Beginning, End, Time};
 
   struct PulseTimes {
@@ -146,9 +146,9 @@ namespace ess::network {
 /// \throws std::runtime_error if librdkafka rejects any setting or the consumer
   RdKafka::KafkaConsumer * subscribe_topic(const Configuration & Config, const std::vector<std::pair<std::string, std::string>> & kafkaConfig);
 
-  int64_t consume_all(Configuration & configuration, RdKafka::KafkaConsumer * consumer);
+  /// \brief position a not-yet-assigned consumer at the first message at or after since_epoch
+  /// \return since_epoch in milliseconds, 0 when not given
   int64_t consume_from(Configuration & configuration, RdKafka::KafkaConsumer * consumer, std::optional<kafka::time::milliseconds> since_epoch);
-  int64_t consume_until(Configuration & configuration, RdKafka::KafkaConsumer * consumer, int64_t early, std::optional<kafka::time::milliseconds> since_epoch);
 
   void set_consumer_offset(Configuration & configuration, RdKafka::KafkaConsumer * consumer, Start start, int64_t ms_since_utc_epoch);
 
@@ -163,11 +163,12 @@ namespace ess::network {
 /// \param callbacks type-mapped callbacks to handle the contents of an AR51 message
 /// \param window per-partition done-state; Halt is returned only when all
 ///        assigned partitions are done (or on a hard error)
-/// \return Update if data is processed, Continue if no data, or Halt if finished or errored
-  std::tuple<Status, uint32_t> handle_message(RdKafka::KafkaConsumer * consumer, int64_t early, int64_t late, const RdKafka::Message * message, CallbacksType & callbacks, PartitionWindow & window);
+/// \return (Update if data is processed, Continue if no data, Halt if finished, or Failed on a Kafka error;
+///          AR51 messages seen, 0 or 1; bad messages seen, 0 or 1)
+  std::tuple<Status, uint32_t, uint32_t> handle_message(RdKafka::KafkaConsumer * consumer, int64_t early, int64_t late, const RdKafka::Message * message, CallbacksType & callbacks, PartitionWindow & window);
 
 /// \brief Main processing function for AR51 data
-/// \return number of processed events _in_ the message
+/// \return (number of processed events _in_ the message, 1 if the message was bad else 0)
   std::tuple<uint32_t, uint32_t> process_AR51_data(const RdKafka::Message * Msg, CallbacksType & callbacks);
 
 }
