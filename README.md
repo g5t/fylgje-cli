@@ -1,5 +1,15 @@
 # fylgje
 
+> [!IMPORTANT]
+> **This repository is archived.** fylgje continues at
+> [g5t/fylgje](https://github.com/g5t/fylgje). There, from v0.2.0, `fylgje-cli` only captures
+> events, storing their raw times exactly and compressed, and pixels, histograms and
+> calibration live in the Python package. The new repository starts from a single commit
+> importing the code from ECDC's daqlite, followed by the fylgje work from this repository.
+> It drops the daqlite history, which suggested a connection to ECDC that fylgje no longer
+> has. This repository keeps the full history, including the daqlite authors' work, and the
+> pull requests merged here.
+
 Headless capture of ESS raw detector readout (`ar51` flatbuffers on Kafka) — the data
 *before* the Event Formation Unit — for 3He position-sensitive-detector instruments such as
 BIFROST. `fylgje-cli` consumes a time window (or runs until Ctrl-C), decodes CAEN readouts,
